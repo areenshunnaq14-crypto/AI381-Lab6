@@ -1,0 +1,66 @@
+
+# Lab 6: the evaluation gate.
+# The pull request fails when agent quality drops below the threshold.
+# If no cloud LLM is configured, CI starts qwen2.5:3b locally with Ollama.
+# Tool questions are skipped in CI because the Kubernetes service is not reachable.
+
+name: llm-eval
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "llm/**"
+      - ".github/workflows/llm-eval.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+
+    env:
+      CLOUD_LLM_URL: ${{ secrets.LLM_BASE_URL }}
+      LLM_MODEL: qwen2.5:3b
+      MIN_QUALITY: "0.7"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt -r requirements-llm.txt
+
+      - name: Unit tests
+        run: python -m pytest llm/tests -q
+
+      - name: Choose the LLM
+        run: |
+          if [ -n "$CLOUD_LLM_URL" ]; then
+            echo "LLM_BASE_URL=$CLOUD_LLM_URL" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          docker run -d --name ollama -p 11434:11434 \
+            -e OLLAMA_KEEP_ALIVE=-1 ollama/ollama:0.40.21
+
+          curl -fsS --retry 30 --retry-delay 2 --retry-all-errors \
+            http://localhost:11434/api/version
+
+          docker exec ollama ollama pull "$LLM_MODEL"
+
+          echo "LLM_BASE_URL=http://localhost:11434/v1" >> "$GITHUB_ENV"
+
+      - name: Wake the LLM
+        run: |
+          curl -fsS --retry 40 --retry-delay 15 --retry-all-errors \
+            "$LLM_BASE_URL/models"
+
+      - name: Evaluate on the golden set
+        run: |
+          python -m llm.eval.run_eval --types rag,refusal --threshold "$MIN_QUALITY"

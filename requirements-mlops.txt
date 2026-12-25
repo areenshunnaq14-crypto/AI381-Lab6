@@ -1,0 +1,4 @@
+# Lab 3 onwards: experiment tracking and the model registry
+-r requirements.txt
+mlflow==3.17.0
+evidently==0.7.23

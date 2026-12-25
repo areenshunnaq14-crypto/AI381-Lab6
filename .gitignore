@@ -1,0 +1,34 @@
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# IDE
+.idea/
+
+# Environment variables and secrets
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Models and generated artifacts
+models/
+artifacts/*
+!artifacts/.gitkeep
+reports/
+
+# MLflow
+mlflow.db
+mlruns/
+mlartifacts/
+
+# Terraform
+infra/.terraform/
+infra/*.tfstate*
+infra/backend.hcl
+infra/terraform.tfvars
+infra/tfplan

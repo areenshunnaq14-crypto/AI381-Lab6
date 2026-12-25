@@ -1,0 +1,6 @@
+owner        = "<your-github-user>"
+prefix       = "ai381-<your-name>"
+location     = "westeurope"
+image        = "ghcr.io/<github-user>/ai381-churn-starter"
+image_tag    = "<short-commit-sha>"
+budget_email = "username@cit.just.edu.jo"

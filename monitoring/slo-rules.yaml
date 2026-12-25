@@ -1,0 +1,31 @@
+# Lab 5: one SLO with an alert.
+# SLO: 99% of /predict requests succeed and the p95 latency stays under 300 ms (over 5 minutes).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: churn-api-slo
+  namespace: churn
+  labels: {release: monitoring}
+spec:
+  groups:
+    - name: churn-api-slo
+      rules:
+        - record: churn:availability:ratio_5m
+          expr: |
+            sum(rate(http_requests_total{path="/predict",status!~"5.."}[5m]))
+            / sum(rate(http_requests_total{path="/predict"}[5m]))
+        - record: churn:latency_p95:5m
+          expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{path="/predict"}[5m])))
+        - alert: ChurnApiAvailabilitySLOBreach
+          expr: churn:availability:ratio_5m < 0.99
+          for: 2m
+          labels: {severity: page}
+          annotations:
+            summary: "Fewer than 99% of /predict requests succeed"
+            runbook: "Check the latest rollout in Argo CD; roll back with git revert if it started after a release."
+        - alert: ChurnApiLatencySLOBreach
+          expr: churn:latency_p95:5m > 0.3
+          for: 2m
+          labels: {severity: ticket}
+          annotations:
+            summary: "p95 latency of /predict is above 300 ms"

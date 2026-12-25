@@ -1,0 +1,72 @@
+# Lab 6, Part 2 Option A (Azure): build the LLM image (Ollama with qwen2.5:3b baked in), push it to GHCR, deploy it to Azure Container Apps (2 vCPU, 4 GiB, scale to zero), then
+# benchmark the cloud endpoint. Login uses OIDC (no stored password): the same Azure app registration as Lab 3.
+# No Azure account? Use Option B instead: llm-image.yml (build and push only) and run the image on your laptop.
+# Before the first run: AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID repository secrets, and make the
+# GHCR package "<your-repo>-llm" public after the first push (so Azure can pull it).
+# Pin Azure/login to a full commit SHA, as you did in Lab 3:  git ls-remote https://github.com/Azure/login.git 'refs/tags/v*'
+name: llm-deploy
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["llm/Dockerfile", ".github/workflows/llm-deploy.yml"]
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+env:
+  RESOURCE_GROUP: ai381-lab6-rg
+  ENVIRONMENT: ai381-lab6-env
+  APP_NAME: ai381-llm
+  LOCATION: westeurope           # CHANGE to a region your Azure for Students subscription allows
+  COST_PER_HOUR: "0.216"         # 2 vCPU and 4 GiB while running; check the Azure pricing page
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Free disk space (the LLM image is about 12 GB unpacked)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Image name from the commit
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}-llm:${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Build and push (the model download makes the first build slow)
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker build -f llm/Dockerfile -t "$IMAGE" llm
+          docker push "$IMAGE"
+      - uses: Azure/login@<FULL_COMMIT_SHA> # v3.x.x   CHANGE
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Create or update the Container App
+        run: |
+          az config set extension.use_dynamic_install=yes_without_prompt
+          az provider register --namespace Microsoft.App --wait
+          az group create -n "$RESOURCE_GROUP" -l "$LOCATION" -o none
+          az containerapp env show -n "$ENVIRONMENT" -g "$RESOURCE_GROUP" -o none 2>/dev/null \
+            || az containerapp env create -n "$ENVIRONMENT" -g "$RESOURCE_GROUP" -l "$LOCATION" -o none
+          if az containerapp show -n "$APP_NAME" -g "$RESOURCE_GROUP" -o none 2>/dev/null; then
+            az containerapp update -n "$APP_NAME" -g "$RESOURCE_GROUP" --image "$IMAGE" -o none
+          else
+            az containerapp create -n "$APP_NAME" -g "$RESOURCE_GROUP" --environment "$ENVIRONMENT" --image "$IMAGE" \
+              --target-port 11434 --ingress external --cpu 2.0 --memory 4.0Gi --min-replicas 0 --max-replicas 1 -o none
+          fi
+          FQDN=$(az containerapp show -n "$APP_NAME" -g "$RESOURCE_GROUP" --query properties.configuration.ingress.fqdn -o tsv)
+          echo "LLM_URL=https://$FQDN/v1" >> "$GITHUB_ENV"
+      - name: Wait for the model server (a cold start can take several minutes)
+        run: curl -fsS --retry 40 --retry-delay 15 --retry-all-errors "$LLM_URL/models"
+      - name: Benchmark the cloud endpoint
+        run: |
+          {
+            echo "### Benchmark: Azure Container Apps, 2 vCPU / 4 GiB"
+            python3 -m llm.benchmark --base-url "$LLM_URL" --model qwen2.5:3b --cost-per-hour "$COST_PER_HOUR"
+            echo
+            echo "Endpoint: \`$LLM_URL\`"
+          } | tee -a "$GITHUB_STEP_SUMMARY"

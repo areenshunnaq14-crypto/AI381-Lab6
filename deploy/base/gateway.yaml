@@ -1,0 +1,23 @@
+# Gateway API: the successor to Ingress (the ingress-nginx project was retired in March 2026).
+# Needs a Gateway API implementation in the cluster; the demo uses Envoy Gateway (see README).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: churn-gateway
+spec:
+  gatewayClassName: eg
+  listeners:
+    - {name: http, protocol: HTTP, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: churn-api
+spec:
+  parentRefs:
+    - name: churn-gateway
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /}
+      backendRefs:
+        - {name: churn-api, port: 80}

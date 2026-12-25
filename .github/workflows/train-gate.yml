@@ -1,0 +1,116 @@
+# Lab 3: retrain, compare with @champion, promote only if better and within the latency budget,
+# then build the image with the champion model and deploy it to Azure Container Apps.
+name: train-gate-deploy
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ["src/train/**", "data/**", ".github/workflows/train-gate.yml"]
+  push:
+    branches: [main]
+    paths: ["src/train/**", "data/**", ".github/workflows/train-gate.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read          # to restore the registry from the last successful run
+
+env:
+  MLFLOW_TRACKING_URI: sqlite:///mlflow.db
+  MLFLOW_DISABLE_TELEMETRY: "true"
+
+jobs:
+  train-and-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-mlops.txt
+      - run: pip install -r requirements-mlops.txt
+      - name: Restore the model registry from the last successful run on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh run list -w train-gate.yml -b main -s success -L 1 --json databaseId -q '.[0].databaseId')
+          if [ -n "$id" ]; then gh run download "$id" -n mlflow-registry -D . || echo "no registry yet"; fi
+          ls -la mlflow.db 2>/dev/null || echo "starting with an empty registry"
+      - name: Train three candidates (tracked in MLflow)
+        run: python -m src.train.experiment
+      - name: Promotion gate
+        run: python -m src.train.promote
+      - name: Keep the registry for the next run (MLflow export)
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mlflow-registry
+          path: |
+            mlflow.db
+            mlruns/
+          retention-days: 90
+      - name: Hand the champion to the build job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: champion
+          path: artifacts/
+
+  build:
+    needs: train-and-gate
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: champion
+          path: artifacts/
+      - id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - name: Build with lineage labels
+        run: |
+          RUN_ID=$(python3 -c "import json;print(json.load(open('artifacts/metadata.json'))['mlflow_run_id'])")
+          docker build --build-arg GIT_SHA="$GITHUB_SHA" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label ai381.mlflow_run_id="$RUN_ID" \
+            -t "${{ steps.name.outputs.image }}" .
+      - name: Publish to GHCR
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "${{ steps.name.outputs.image }}"
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && vars.DEPLOY_TO_AZURE == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      id-token: write      # OIDC: a short-lived token from Azure, no stored password
+      contents: read
+    steps:
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - uses: azure/container-apps-deploy-action@8dff69dac3367c32ceb2690d8f13adbeab462703 # v2
+        with:
+          resourceGroup: ${{ vars.AZURE_RESOURCE_GROUP }}
+          containerAppName: ${{ vars.AZURE_CONTAINER_APP }}
+          imageToDeploy: ${{ needs.build.outputs.image }}
+          targetPort: 8000
+          ingress: external
+      - name: Smoke test the public URL and check lineage
+        run: |
+          FQDN=$(az containerapp show -g "${{ vars.AZURE_RESOURCE_GROUP }}" -n "${{ vars.AZURE_CONTAINER_APP }}" \
+                 --query properties.configuration.ingress.fqdn -o tsv)
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 6 "https://$FQDN/health" | tee health.json
+          grep -q "${GITHUB_SHA::7}" health.json
+          echo "### Live at https://$FQDN" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$(cat health.json)\`" >> "$GITHUB_STEP_SUMMARY"

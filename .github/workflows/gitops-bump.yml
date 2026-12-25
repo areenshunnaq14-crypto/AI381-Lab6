@@ -1,0 +1,33 @@
+# Lab 5: after CI publishes a new image on main, write its tag into deploy/ (one Git commit per
+# release). Argo CD sees the commit and syncs the cluster. Rollback = git revert that commit.
+name: gitops-bump
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          # main is protected: a fine-grained token from a repo admin (contents: write) lets the bot push.
+          token: ${{ secrets.GITOPS_TOKEN || github.token }}
+      - name: Point deploy/ at the new image
+        run: |
+          SHA="${{ github.event.workflow_run.head_sha }}"
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          sed -i -E "s#^(\s*newName:).*#\1 ${IMAGE}#; s#^(\s*newTag:).*#\1 ${SHA::7}#" deploy/base/kustomization.yaml
+          git diff --stat
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "deploy: churn-api ${SHA::7}" || echo "nothing to change"
+          git push

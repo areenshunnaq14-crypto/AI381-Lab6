@@ -1,0 +1,19 @@
+# kube-prometheus-stack, sized for minikube (Lab 5)
+#   helm install monitoring prometheus-community/kube-prometheus-stack -n monitoring --create-namespace -f monitoring/values.yaml
+alertmanager:
+  alertmanagerSpec:
+    resources: {requests: {cpu: 20m, memory: 64Mi}}
+prometheus:
+  prometheusSpec:
+    retention: 2d
+    resources: {requests: {cpu: 100m, memory: 400Mi}}
+    serviceMonitorSelectorNilUsesHelmValues: false   # pick up our ServiceMonitor
+    ruleSelectorNilUsesHelmValues: false              # pick up our PrometheusRule
+grafana:
+  adminPassword: change-me-in-class
+  sidecar:
+    dashboards: {enabled: true, label: grafana_dashboard, searchNamespace: ALL}
+kubeEtcd: {enabled: false}
+kubeControllerManager: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeProxy: {enabled: false}
