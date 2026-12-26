@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import urllib.request
+from contextlib import nullcontext
 
 from llm import guardrails, settings
 from llm.retrieval import retrieve as _retrieve
@@ -24,6 +25,8 @@ try:
         return mlflow.trace(span_type=span_type)
 
 except ImportError:
+    mlflow = None
+
     class SpanType:
         RETRIEVER = TOOL = AGENT = None
 
@@ -81,7 +84,11 @@ TOOLS = [
 def get_client():
     from openai import OpenAI
 
-    base_url = os.getenv("LLM_BASE_URL", "http://localhost:8001/v1")
+    base_url = os.getenv(
+        "LLM_BASE_URL",
+        "http://localhost:8001/v1",
+    )
+
     return OpenAI(
         base_url=base_url,
         api_key=os.getenv("LLM_API_KEY", "none"),
@@ -89,7 +96,12 @@ def get_client():
 
 
 def strip_thinking(text: str) -> str:
-    return re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+    return re.sub(
+        r"<think>.*?</think>",
+        "",
+        text or "",
+        flags=re.S,
+    ).strip()
 
 
 def should_use_churn_tool(question: str) -> bool:
@@ -97,6 +109,7 @@ def should_use_churn_tool(question: str) -> bool:
     Allow the churn tool only when the question is about
     predicting whether a specific customer will leave.
     """
+
     q = question.lower()
 
     churn_intent = re.search(
@@ -119,34 +132,55 @@ def retrieve(question: str):
     return _retrieve(question)
 
 
-@trace(SpanType.TOOL)
 def predict_churn(**customer) -> dict:
-    """Call the ML service from Lab 5 over HTTP."""
+    """
+    Call the ML service and record a nested TOOL span in MLflow.
+    """
 
     base_url = os.getenv(
         "CHURN_API_URL",
-        "http://localhost:8080",
+        "http://localhost:8000",
     ).rstrip("/")
 
-    if base_url.endswith("/predict"):
-        url = base_url
-    else:
-        url = base_url + "/predict"
+    url = (
+        base_url
+        if base_url.endswith("/predict")
+        else base_url + "/predict"
+    )
 
     payload = customer.copy()
 
     if "monthly_charges" in payload:
         payload["monthly_fee"] = payload.pop("monthly_charges")
 
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json"},
-        method="POST",
+    # Create a nested TOOL span inside the active agent trace.
+    span_context = (
+        mlflow.start_span(
+            name="predict_churn",
+            span_type=SpanType.TOOL,
+        )
+        if mlflow is not None
+        else nullcontext()
     )
 
-    with urllib.request.urlopen(req, timeout=30) as response:
-        return json.loads(response.read())
+    with span_context as span:
+        if span is not None:
+            span.set_inputs(customer)
+
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+
+        with urllib.request.urlopen(req, timeout=30) as response:
+            result = json.loads(response.read())
+
+        if span is not None:
+            span.set_outputs(result)
+
+        return result
 
 
 @trace(SpanType.AGENT)
@@ -165,6 +199,7 @@ def answer(question: str, client=None, model: str | None = None) -> dict:
     model = model or settings.model()
 
     hits = retrieve(question)
+
     context = "\n\n".join(
         f"[{hit.source}]\n{hit.text}" for hit in hits
     )
@@ -242,10 +277,12 @@ def answer(question: str, client=None, model: str | None = None) -> dict:
                 try:
                     args = json.loads(call.function.arguments or "{}")
                     result = predict_churn(**args)
+
                 except (OSError, TypeError, ValueError) as error:
                     result = {
                         "error": f"The churn service could not answer: {error}"
                     }
+
                 else:
                     tool_calls.append(
                         {
@@ -273,13 +310,17 @@ def answer(question: str, client=None, model: str | None = None) -> dict:
 def setup_tracing(experiment: str = "lab6-agent") -> None:
     """Send traces to MLflow."""
 
-    import mlflow
+    import mlflow as tracking
 
-    mlflow.set_tracking_uri(
-        os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+    tracking.set_tracking_uri(
+        os.getenv(
+            "MLFLOW_TRACKING_URI",
+            "http://localhost:5000",
+        )
     )
-    mlflow.set_experiment(experiment)
-    mlflow.openai.autolog()
+
+    tracking.set_experiment(experiment)
+    tracking.openai.autolog()
 
 
 if __name__ == "__main__":
@@ -291,4 +332,11 @@ if __name__ == "__main__":
     )
 
     result = answer(question)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+    print(
+        json.dumps(
+            result,
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
