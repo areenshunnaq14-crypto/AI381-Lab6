@@ -1,7 +1,6 @@
-# COST.md · AI381 churn API (starter example)
+# COST.md · AI381 churn API
 
-Approximate list prices in USD for West Europe, rounded for teaching. Re-check the Azure pricing
-calculator before you quote a number: prices and free grants change.
+Approximate list prices in USD for West Europe, rounded for teaching. Re-check the Azure pricing calculator before quoting a number: prices and free grants change.
 
 ## Lab 3 and 4: Azure Container Apps (consumption plan, scale to zero)
 
@@ -29,16 +28,26 @@ calculator before you quote a number: prices and free grants change.
 - AKS starts to pay off with many services, steady traffic, or needs that Container Apps cannot meet (custom operators, GPUs, service mesh).
 - The biggest saving on AKS would be the cluster autoscaler plus spot nodes for non-critical work.
 
-## Lab 6: the LLM (Qwen on Ollama; the cloud size is qwen2.5:3b on CPU)
+## Lab 6: LLM Benchmark (Qwen 2.5 3B on Ollama CPU)
 
-Fill this table from `python -m llm.benchmark` (laptop, your model on CPU or GPU) and the cloud-size run
-(the `llm-deploy` workflow summary on Azure, or the benchmark against port 8003 on your laptop).
+The following measurements were collected locally using `python -m llm.benchmark`.
 
 | Where | Concurrency | Total tokens/s | Cost while running | $ per 1M tokens |
-|---|---|---|---|---|
-| Laptop (write your model, CPU or GPU) | 4 | measured | electricity only | about 0 |
-| Cloud size, 2 vCPU / 4 GiB (Container Apps, or your laptop) | 4 | measured | about $0.216 per hour | 0.216 / (tokens per second × 3600) × 1,000,000 |
-| Hosted API (for comparison) | n/a | n/a | per token | from the provider's price page |
+|---|---:|---:|---|---|
+| Laptop (CPU, Qwen 2.5 3B) | 1 | 4.1 | Electricity only | Approximately $0 |
+| Laptop (CPU, Qwen 2.5 3B) | 4 | 5.4 | Electricity only | Approximately $0 |
+| Cloud size, 2 vCPU / 4 GiB | 4 | Not measured | About $0.216 per hour | Not measured |
+| Hosted API (for comparison) | n/a | n/a | Per token | Check provider pricing |
 
-Scale to zero means the cloud LLM costs nothing while idle, but the first request after idle waits
-for a cold start (minutes for a large image): that trade-off belongs in your reflection.
+### Latency observations
+
+| Concurrency | Median TTFT | Worst TTFT |
+|---:|---:|---:|
+| 1 | 0.25 seconds | 1.02 seconds |
+| 4 | 39.00 seconds | 39.77 seconds |
+
+The benchmark shows that increasing concurrency from 1 to 4 slightly improves total throughput, but significantly increases the time to first token. This is an important performance trade-off on a CPU-only laptop.
+
+The cloud-size row is an estimate, not a measured result. It should be updated after running the cloud deployment benchmark.
+
+Scale to zero means the cloud LLM costs nothing while idle, but the first request after idle waits for a cold start. This trade-off should be considered when evaluating deployment performance.

@@ -7,7 +7,8 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://github.com/OWNER/ai381-churn-starter.git
+
+    repoURL: https://github.com/areenshunnaq14-crypto/AI381-Lab6.git
     targetRevision: main
     path: deploy/base
   destination:
